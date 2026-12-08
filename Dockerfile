@@ -7,7 +7,7 @@
 #   so its handshake never finishes. patches/revert-hard-reset-check.patch undoes that.
 # Instead of publishing an image MikroTiks can't connect to, the build fails when the Alpine release
 # has no OpenVPN 2.6, when the patch no longer applies, or when upstream's unit tests fail.
-FROM alpine:3.23 AS build
+FROM alpine:3.25 AS build
 RUN apk upgrade --no-cache && apk add --no-cache abuild build-base git
 # Alpine's recipe from the base image's release: the version, build flags, Alpine's own patches and
 # its checksum of the upstream tarball. From Alpine's GitHub mirror, since gitlab.alpinelinux.org
@@ -29,7 +29,7 @@ RUN printf '\nsource="$source revert-hard-reset-check.patch"\nsha512sums="$sha51
  && abuild -F -d \
  && mv "/root/packages/main/$(apk --print-arch)/openvpn-$pkgver-r$pkgrel.apk" /openvpn.apk
 
-FROM alpine:3.23
+FROM alpine:3.25
 COPY --from=build /openvpn.apk /tmp/
 # Upgrade first: the base image can lag behind Alpine's repo (e.g. OpenSSL), and the weekly
 # rebuild is there to pick up those fixes.
