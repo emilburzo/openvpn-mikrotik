@@ -1,0 +1,40 @@
+Revert "ssl: Ignore hard reset packets with a non-zero packet id"
+
+Upstream 6ad370fa03 (OpenVPN 2.6.22; d1e67f419f on master, in 2.7.6) ignores a
+P_CONTROL_HARD_RESET_CLIENT_V2 that has a packet id other than 0, without
+acknowledging it. RouterOS v6 follows its first reset (packet id 0) with a
+second one (packet id 1) on every connect, so it never gets past the reset.
+
+This restores the behaviour of 2.6.21 and earlier: the packet is acknowledged
+like any other in-sequence control packet. The check was a bug fix for a
+point-to-point corner case, where both peers reset at once and a reused send
+buffer gives a reset the next packet's id; a server never sends the first reset.
+
+diff --git a/src/openvpn/ssl.c b/src/openvpn/ssl.c
+index 30cd2bb7..342957ea 100644
+--- a/src/openvpn/ssl.c
++++ b/src/openvpn/ssl.c
+@@ -4013,22 +4013,8 @@ tls_pre_decrypt(struct tls_multi *multi,
+         /* Extract the packet ID from the packet */
+         if (reliable_ack_read_packet_id(buf, &id))
+         {
+-            /* A hard reset always is the first packet of a session, so it
+-             * always must use packet id 0. Ignore it if it claims another id.
+-             * In a specific existing bug these packets were replays of an
+-             * already handled reset, so ignoring it is better than aborting
+-             * the connection attempt.
+-             */
+-            if (is_hard_reset_method2(op) && id != 0)
+-            {
+-                msg(D_TLS_ERRORS,
+-                    "TLS Error: received %s with packet id " packet_id_format
+-                    " from %s -- 0 was expected, ignoring packet",
+-                    packet_opcode_name(op), (packet_id_print_type)id,
+-                    print_link_socket_actual(from, &gc));
+-            }
+             /* Avoid deadlock by rejecting packet that would de-sequentialize receive buffer */
+-            else if (reliable_wont_break_sequentiality(ks->rec_reliable, id))
++            if (reliable_wont_break_sequentiality(ks->rec_reliable, id))
+             {
+                 if (reliable_not_replay(ks->rec_reliable, id))
+                 {

@@ -18,22 +18,27 @@ RouterOS has its own OpenVPN implementation, and it's behind OpenVPN's:
 OpenVPN keeps moving away from all that:
 - OpenSSL 3 only has Blowfish in its legacy provider.
 - A client that doesn't negotiate needs `data-ciphers-fallback`.
-- **2.7.6 and later ignore the second reset** without acknowledging it ([d1e67f4](https://github.com/OpenVPN/openvpn/commit/d1e67f419f1ea9121d44fa4b91c59e7209785e57)), so RouterOS never gets past the reset. The server logs `TLS Error: received P_CONTROL_HARD_RESET_CLIENT_V2 with packet id 1 ... -- 0 was expected, ignoring packet`, and RouterOS gives up after 30 s and redials, over and over. No option turns the check off.
+- **2.6.22 and 2.7.6 and later ignore the second reset** without acknowledging it ([d1e67f4](https://github.com/OpenVPN/openvpn/commit/d1e67f419f1ea9121d44fa4b91c59e7209785e57), backported to 2.6 as [6ad370f](https://github.com/OpenVPN/openvpn/commit/6ad370fa03806a7bf73eda8384131bc6175e4e09)), so RouterOS never gets past the reset. The server logs `TLS Error: received P_CONTROL_HARD_RESET_CLIENT_V2 with packet id 1 ... -- 0 was expected, ignoring packet`, and RouterOS gives up after 30 s and redials, over and over. No option turns the check off.
 - 2.7 warns that OpenVPN 2.8 removes BF-CBC, and that net30 server pools go away in a future release.
 
 So this image:
 
-- **Stays on OpenVPN 2.6**, from Alpine 3.23. The Dockerfile asks for `openvpn~2.6`. On an Alpine release without 2.6 the build fails, instead of publishing something MikroTiks can't connect to.
+- **Stays on OpenVPN 2.6**, built from Alpine's own package recipe for the base image's release (3.23), with [one patch](patches/revert-hard-reset-check.patch) that reverts the second-reset check. Everything else is Alpine's package as it is: version, build flags, Alpine's own patches, and the checksum of the upstream tarball. The build fails, instead of publishing something MikroTiks can't connect to, when the Alpine release has no OpenVPN 2.6, when the patch no longer applies, or when upstream's unit tests fail.
 - **Has OpenSSL's legacy provider**, which Alpine ships in `libcrypto3`.
 - **Is tested on every build** against clients that behave like RouterOS v6 ([`test/routeros.sh`](test/routeros.sh)):
   - TCP, with no cipher negotiation;
   - BF-CBC with SHA1, over TLS 1.2;
   - a net30 address from `client-config-dir`;
-  - the second reset, which the server has to acknowledge.
+  - the second reset, which the server has to acknowledge;
+  - rekeys: on BF-CBC OpenVPN rekeys every 64 MB, so a real tunnel does it every few minutes.
 
   Dependabot's Alpine updates have to pass it too.
 
-The first builds had OpenVPN 2.7.7 (tags `2.7`, `2.7.7` and `2.7.7-1`). They can't serve RouterOS v6, so don't use them.
+### What the patch gives up
+
+Upstream added the check as a bug fix, not a security fix (2.6.22's [Changes.rst](https://github.com/OpenVPN/openvpn/blob/release/2.6/Changes.rst) lists it under "Bugfixes"). It covers a point-to-point corner case: both peers reset at once, and a reused send buffer gives a reset the next packet's id. A server never sends the first reset, so with the patch it acknowledges the second reset as 2.6.21 and earlier did. The patch can go once none of your clients send the second reset.
+
+Tags `2.6.20*` are Alpine's stock package, from before the backport. The first builds had OpenVPN 2.7.7 (tags `2.7`, `2.7.7` and `2.7.7-1`). They can't serve RouterOS v6, so don't use them.
 
 If your routers can use AES instead (`aes256-cbc`), you don't need the legacy parts, but `data-ciphers-fallback` still has to match the router's cipher.
 
@@ -63,8 +68,8 @@ Data Channel: cipher 'BF-CBC', auth 'SHA1', peer-id: 0
 |---|---|---|
 | `latest` | | every published build |
 | `<minor>` | `2.6` | every published build of that minor version |
-| `<version>` | `2.6.20` | every published build of that version, e.g. an OpenSSL fix |
-| `<version>-<build>` | `2.6.20-12` | never |
+| `<version>` | `2.6.23` | every published build of that version, e.g. an OpenSSL fix |
+| `<version>-<build>` | `2.6.23-14` | never |
 
 A build is published on every push to `main`, on manual runs, and by the weekly rebuild when any installed Alpine package changed since the last published build.
 

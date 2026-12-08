@@ -3,7 +3,8 @@
 # that behaves like RouterOS v6: TCP, no cipher negotiation, BF-CBC ("blowfish128", RouterOS's
 # default) with SHA1, TLS 1.2. The client gets a net30 address from client-config-dir, and the
 # server pings it through the tunnel. Then a raw client sends RouterOS's second reset packet,
-# which the server has to acknowledge.
+# which the server has to acknowledge. Last, the server rekeys twice, and the tunnel has to
+# survive that.
 #
 # Usage: test/routeros.sh IMAGE
 # Needs bash, openssl, and a docker that may run NET_ADMIN containers with /dev/net/tun.
@@ -47,7 +48,8 @@ issue routeros clientAuth
 cp ca.crt server.crt server.key server/
 cp ca.crt routeros.crt routeros.key client/
 
-# The server, with the settings a RouterOS client needs (README.md).
+# The server, with the settings a RouterOS client needs (README.md). Plus reneg-sec 20: on BF-CBC
+# OpenVPN rekeys every 64 MB (SWEET32), so a real tunnel rekeys every few minutes.
 cat > server/openvpn.conf <<'EOF'
 server 10.99.0.0 255.255.255.0
 topology net30
@@ -67,6 +69,7 @@ providers legacy default
 data-ciphers AES-256-GCM:AES-128-GCM:BF-CBC
 data-ciphers-fallback BF-CBC
 disable-dco
+reneg-sec 20
 verb 3
 EOF
 echo 'ifconfig-push 10.99.0.10 10.99.0.9' > server/ccd/routeros
@@ -119,10 +122,11 @@ grep -q "Data Channel: cipher 'BF-CBC', auth 'SHA1'" <<<"$server_log" || fail "t
 grep -q 'MULTI: Learn: 10.99.0.10 -> routeros' <<<"$server_log" || fail "the client didn't get its client-config-dir address"
 docker exec "$name-server" ping -c 3 -W 2 10.99.0.10 >/dev/null || fail "no traffic through the tunnel"
 
-# RouterOS v6 follows its first hard reset with a second one, packet id 1. OpenVPN 2.7.6 and later
-# ignore that without an ACK (upstream commit d1e67f419f), and a real RouterOS then never gets past
-# the reset: it gives up after 30 s and redials, over and over. The 2.4 client above doesn't send
-# it, so a raw client does here.
+# RouterOS v6 follows its first hard reset with a second one, packet id 1. Stock OpenVPN 2.6.22 and
+# 2.7.6 and later ignore that without an ACK (upstream commit d1e67f419f, 6ad370fa03 in 2.6), and
+# a real RouterOS then never gets past the reset: it gives up after 30 s and redials, over and
+# over. The image reverts that commit (patches/). The 2.4 client above doesn't send the second
+# reset, so a raw client does here.
 cat > client/second-reset.py <<'EOF'
 # A RouterOS v6 connect, up to its second reset. No tls-auth, so control packets are plain.
 import os, socket, struct, sys, time
@@ -178,4 +182,13 @@ EOF
 reset=$(docker run --rm --network "$name" -v "$work/client:/config:ro" "$client_image" \
   sh -c 'apk add -q --no-cache python3 && exec python3 /config/second-reset.py server' 2>&1) ||
   fail "RouterOS's second reset: $reset"
-echo "OK: a RouterOS-like client (TCP, no cipher negotiation, BF-CBC/SHA1, TLS 1.2, net30 address from ccd) connects and passes traffic, and its second reset is acknowledged"
+
+# Each rekey is a new TLS handshake on the same tunnel: the first one plus two rekeys make three.
+handshakes() { grep -c 'Control Channel: TLSv1.2' <<<"$(docker logs "$name-server" 2>&1)" || true; }
+for _ in $(seq 90); do
+  [ "$(handshakes)" -ge 3 ] && break
+  sleep 1
+done
+[ "$(handshakes)" -ge 3 ] || fail "the server's rekeys didn't complete"
+docker exec "$name-server" ping -c 3 -W 2 10.99.0.10 >/dev/null || fail "no traffic through the tunnel after the rekeys"
+echo "OK: a RouterOS-like client (TCP, no cipher negotiation, BF-CBC/SHA1, TLS 1.2, net30 address from ccd) connects and passes traffic, its second reset is acknowledged, and the tunnel survives the server's rekeys"
